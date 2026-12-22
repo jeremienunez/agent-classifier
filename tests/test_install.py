@@ -8,7 +8,8 @@ import pytest
 
 from .conftest import ROOT, SCRIPTS_DIR
 
-SCRIPTS = sorted(p.stem for p in SCRIPTS_DIR.glob("[0-9]*.py"))
+MODULES = sorted(p.stem for p in SCRIPTS_DIR.glob("*.py"))
+SCRIPTS = [name for name in MODULES if name not in ("common", "encoders")]
 IMPORT_TO_PACKAGE = {"sklearn": "scikit-learn", "text_unidecode": "text-unidecode",
                      "sentence_transformers": "sentence-transformers"}
 
@@ -34,7 +35,7 @@ def required_imports(path):
     return found - set(sys.stdlib_module_names) - local
 
 
-@pytest.mark.parametrize("name", SCRIPTS)
+@pytest.mark.parametrize("name", MODULES)
 def test_every_import_is_declared(name):
     imports = {IMPORT_TO_PACKAGE.get(m, m) for m in required_imports(SCRIPTS_DIR / f"{name}.py")}
     assert imports <= declared_packages()

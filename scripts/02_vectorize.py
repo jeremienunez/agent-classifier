@@ -13,6 +13,7 @@ Supported --model values:
     • gemma      → loads google/gemma-2b-it as encoder (CLS pooling)
     • deepseek   → loads deepseek-ai/deepseek-r1-3b (encoder side)
     • miniLM     → sentence-transformers/all-MiniLM-L6-v2 (default)
+    • hashing    → deterministic encoder without a model, compares spelling only
 
 Add new models in _MODEL_REGISTRY below.
 """
@@ -33,6 +34,8 @@ import torch
 from transformers import AutoModel, AutoTokenizer
 from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
+
+from encoders import HashingEncoder
 
 _DEFAULT_OUTPUT_DIR = Path("data")
 _DEFAULT_BATCH_SIZE = 64
@@ -88,10 +91,16 @@ def _load_hf_encoder(model_id: str, device: torch.device) -> Callable[[List[str]
     return _encode
 
 
+def _load_hashing_encoder() -> Callable[[List[str]], torch.Tensor]:
+    encoder = HashingEncoder()
+    return lambda list_strings: torch.from_numpy(encoder.encode(list_strings))
+
+
 _MODEL_REGISTRY = {
     "miniLM": lambda device, batch_size: _load_st_model("sentence-transformers/all-MiniLM-L6-v2", device, batch_size),
     "gemma": lambda device, batch_size: _load_hf_encoder("google/gemma-2b-it", device),
     "deepseek": lambda device, batch_size: _load_hf_encoder("deepseek-ai/deepseek-r1-3b", device),
+    "hashing": lambda device, batch_size: _load_hashing_encoder(),
 }
 
 

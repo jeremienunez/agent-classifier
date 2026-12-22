@@ -6,8 +6,6 @@ import pytest
 
 from common import sheet_name, unique_name
 
-from .conftest import load_script
-
 
 def read_book(path):
     return pd.read_excel(path, sheet_name=None)
@@ -101,20 +99,10 @@ def test_long_or_missing_types_each_get_their_sheet(veille_book):
     assert book[summary["Sheet"][LONG + " remorque"]]["DOMAINE"].tolist() == ["Attelage"]
 
 
-def test_a_new_article_gets_the_full_name_of_its_theme_and_type(run_script, veille_book, themes, monkeypatch):
-    classify = load_script("21_classify_new_article")
-
-    class LettersEncoder:
-        def __init__(self, name):
-            pass
-
-        def encode(self, texts, **kwargs):
-            return np.array([[t.lower().count(c) for c in "abcdefghijklmnopqrstuvwxyz"] for t in texts], dtype=float)
-
-    monkeypatch.setattr(classify, "SentenceTransformer", LettersEncoder)
+def test_a_new_article_gets_the_full_name_of_its_theme_and_type(run_script, veille_book, themes):
     run_script("21_classify_new_article", "--text", "Une barre de traction pour attelage de remorque.",
                "--thematic-excel", "themes.xlsx", "--veille-excel", "veille.xlsx", "--output", "out/a.xlsx",
-               "--viz", "out/a.png", module=classify)
+               "--viz", "out/a.png", "--emb-model", "hashing")
     book = read_book(themes / "out/a.xlsx")
     assert set(book["Theme_Scores"]["theme"]) == {"Freins / velo", "Pneus / velo", "Semis"}
     assert set(book["Veille_Scores"]["veille_type"]) == {LONG + " vélo", LONG + " remorque", "Unknown"}
