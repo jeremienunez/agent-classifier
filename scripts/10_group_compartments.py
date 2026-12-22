@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from common import load_labels
+
 
 def main():
     parser = argparse.ArgumentParser(description="Group taxonomy entries into compartments based on merge pairs.")
@@ -26,8 +28,7 @@ def main():
     args = parser.parse_args()
 
     # Load raw taxonomy labels
-    df_taxo = pd.read_csv(args.taxo, header=None)
-    labels = df_taxo.iloc[:, 0].astype(str).tolist()
+    labels = load_labels(args.taxo)
 
     # Load merge pairs (source_id -> target_id)
     df_merges = pd.read_csv(args.merges)

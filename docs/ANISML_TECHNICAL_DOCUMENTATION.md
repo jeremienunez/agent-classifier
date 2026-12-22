@@ -26,6 +26,7 @@ anisml/                       # Project root
 ├── models/                   # Trained models & checkpoints
 │   └── agent_classifier.joblib
 ├── scripts/                  # Python scripts for each pipeline step
+│   ├── common.py             # Labels, similarity and sheet names shared by the steps
 │   ├── 01_collect_normalize.py
 │   ├── 02_vectorize.py
 │   ├── 03_apply_rules.py
@@ -69,10 +70,12 @@ anisml/                       # Project root
 - **Purpose:** Aggregate raw CSV/TSV sources, normalize text (NFKC, strip accents, lowercase).
 - **Key features:**
   - Delimiter sniffing: chooses `\t` vs `,` based on header content
+  - `--header` leaves the line of column names out of the entries, `--columns` keeps only the levels
   - Progress bars via `tqdm` for file collection and `pandas.progress_applymap`
 - **Usage:**
   ```bash
-  python scripts/01_collect_normalize.py --sources data.csv --output data/taxo_raw.csv
+  python scripts/01_collect_normalize.py --sources data.csv --header \
+    --columns TYPEDEVEILLE THEMATIQUE SECTION DOMAINE SOUSDOMAINE --output data/taxo_raw.csv
   ```
 
 ### 4.2 02_vectorize.py
@@ -335,7 +338,7 @@ Below is a single-line invocation that chains all steps, recreates caches, and p
 rm -rf .venv && find . -type d -name "__pycache__" -exec rm -rf {} + \
   && python3 -m venv .venv && source .venv/bin/activate \
   && pip install -r requirements.txt \
-  && python -u scripts/01_collect_normalize.py --sources data.csv --output data/taxo_raw.csv \
+  && python -u scripts/01_collect_normalize.py --sources data.csv --header --columns TYPEDEVEILLE THEMATIQUE SECTION DOMAINE SOUSDOMAINE --output data/taxo_raw.csv \
   && python -u scripts/02_vectorize.py --input data/taxo_raw.csv --model miniLM \
   && python -u scripts/03_apply_rules.py --taxo data/taxo_raw.csv --emb data/embeddings.npy --block-size 256 \
   && python -u scripts/05_evaluate.py --taxo data/taxo_raw.csv --merges data/merge_pairs.csv \

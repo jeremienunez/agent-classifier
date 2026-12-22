@@ -14,17 +14,20 @@ from sklearn.metrics import classification_report, roc_auc_score
 from sklearn.model_selection import train_test_split
 import joblib
 
-# Compute lexical similarity
-def jw_sim(s1: str, s2: str) -> float:
-    try:
-        from rapidfuzz.distance import JaroWinkler as _JW
-        return _JW.normalized_similarity(s1, s2)
-    except ImportError:
-        try:
-            from jaro import jaro_winkler_metric as jw
-        except ImportError:
-            from jellyfish import jaro_winkler_similarity as jw
-        return jw(s1, s2)
+from common import jw_sim, load_labels
+
+
+def sample_negative_pairs(n, positives, count, seed=42):
+    """Return up to *count* random pairs (i < j) of entries that no merge pair links, in either direction."""
+    excluded = {(min(i, j), max(i, j)) for i, j in positives}
+    target = min(count, n * (n - 1) // 2 - len(excluded))
+    rng = random.Random(seed)
+    negatives = {}  # a dict keeps the drawing order, so a seed always gives the same list
+    while len(negatives) < target:
+        i, j = sorted(rng.sample(range(n), 2))
+        if (i, j) not in excluded:
+            negatives[(i, j)] = None
+    return list(negatives)
 
 
 def compute_features(labels, embeddings, pairs):
@@ -47,11 +50,12 @@ def main():
     parser.add_argument("--emb", default="data/embeddings.npy", help="Embeddings numpy file.")
     parser.add_argument("--merges", default="data/merge_pairs.csv", help="Positive merge pairs CSV.")
     parser.add_argument("--neg-sample", type=int, default=10000, help="Number of negative random pairs.")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed for negative sampling.")
     parser.add_argument("--model-out", default="models/agent_classifier.joblib", help="Path to save trained model.")
     args = parser.parse_args()
 
     # Load data
-    labels = pd.read_csv(args.taxo, header=None).astype(str).agg(" | ".join, axis=1).tolist()
+    labels = load_labels(args.taxo)
     embeddings = np.load(args.emb)
     df_pos = pd.read_csv(args.merges)
 
@@ -60,14 +64,11 @@ def main():
     pos_pairs = [(r.source_id, r.target_id, 1) for r in df_pos.itertuples(index=False)]
 
     # Negative sampling: random non-merge pairs
-    all_indices = set((i, j) for i in range(n) for j in range(n) if i < j)
-    pos_set = set((i, j) for i, j, _ in pos_pairs)
-    candidates = list(all_indices - pos_set)
-    neg_samples = random.sample(candidates, min(len(candidates), args.neg_sample))
+    neg_samples = sample_negative_pairs(n, [(i, j) for i, j, _ in pos_pairs], args.neg_sample, args.seed)
     neg_pairs = [(i, j, 0) for i, j in neg_samples]
 
     pairs = pos_pairs + neg_pairs
-    random.shuffle(pairs)
+    random.Random(args.seed).shuffle(pairs)
 
     # Compute features and labels
     X, y = compute_features(labels, embeddings, pairs)

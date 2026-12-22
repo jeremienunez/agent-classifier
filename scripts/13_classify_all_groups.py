@@ -3,29 +3,13 @@
 
 """13_classify_all_groups.py — For each canonical group seed, use the trained classifier to group taxonomy labels and output a combined CSV."""
 import argparse
-import unicodedata
-from text_unidecode import unidecode
 from pathlib import Path
 import numpy as np
 import pandas as pd
 import joblib
 from tqdm import tqdm
 
-
-def jw_sim(s1: str, s2: str) -> float:
-    try:
-        from rapidfuzz.distance import JaroWinkler as _JW
-        return _JW.normalized_similarity(s1, s2)
-    except ImportError:
-        # fallback to jaro_winkler package
-        from jaro_winkler import jaro_winkler_similarity as jw
-        return jw(s1, s2)
-
-
-def normalize(text: str) -> str:
-    t = unicodedata.normalize("NFKC", text)
-    t = unidecode(t)
-    return t.lower()
+from common import load_labels, merge_probabilities, unit_vectors
 
 
 def main():
@@ -39,8 +23,7 @@ def main():
     args = parser.parse_args()
 
     # Load taxonomy and embeddings
-    df_taxo = pd.read_csv(args.taxo, header=None, dtype=str)
-    labels = df_taxo.iloc[:, 0].tolist()
+    labels = load_labels(args.taxo)
     embs = np.load(args.emb)
 
     # Load merge pairs to identify unique seeds (targets)
@@ -50,12 +33,8 @@ def main():
     # Prepare classifier model
     clf = joblib.load(args.model)
 
-    # Pre-normalize labels
-    norm_labels = [normalize(lbl) for lbl in labels]
-
     # Normalize embeddings for cosine
-    norms = np.linalg.norm(embs, axis=1, keepdims=True)
-    embs_norm = embs / np.clip(norms, a_min=1e-12, a_max=None)
+    embs_norm = unit_vectors(embs)
 
     rows = []
     # Iterate over each canonical seed with a progress bar
@@ -63,26 +42,24 @@ def main():
         seed_label = labels[seed_idx]
         # Print current seed group being processed for visibility
         print(f"[classifier_all_groups] Processing seed_id={seed_idx}, seed_label='{seed_label}'")
-        seed_emb = embs_norm[seed_idx]
-        # Compute features and predictions for all labels
-        for idx, lbl in enumerate(labels):
-            lex = jw_sim(seed_label, lbl)
-            cos = float(np.dot(embs_norm[idx], seed_emb))
-            prob = clf.predict_proba([[lex, cos]])[0][1]
-            include = prob >= args.prob_threshold
-            if include:
-                rows.append({
-                    'seed_id': seed_idx,
-                    'seed_label': seed_label,
-                    'member_id': idx,
-                    'member_label': lbl,
-                    'lexical_similarity': lex,
-                    'cosine_similarity': cos,
-                    'merge_probability': prob
-                })
+        # Compute features and predictions for all labels at once
+        probs, lexical, cosine = merge_probabilities(clf, seed_label, embs_norm[seed_idx], labels, embs_norm)
+        for idx in np.where(probs >= args.prob_threshold)[0]:
+            rows.append({
+                'seed_id': seed_idx,
+                'seed_label': seed_label,
+                'member_id': idx,
+                'member_label': labels[idx],
+                'lexical_similarity': lexical[idx],
+                'cosine_similarity': cosine[idx],
+                'merge_probability': probs[idx]
+            })
 
     # Create DataFrame and sort by seed and probability
-    df_out = pd.DataFrame(rows)
+    df_out = pd.DataFrame(rows, columns=[
+        'seed_id', 'seed_label', 'member_id', 'member_label',
+        'lexical_similarity', 'cosine_similarity', 'merge_probability'
+    ])
     df_out = df_out.sort_values(by=['seed_id', 'merge_probability'], ascending=[True, False])
 
     # Ensure output dir exists

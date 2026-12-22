@@ -3,30 +3,12 @@
 
 """12_classify_group.py — Use trained classifier to group taxonomy labels by merge probability with a seed subject."""
 import argparse
-import unicodedata
-from text_unidecode import unidecode
 from pathlib import Path
 import numpy as np
 import pandas as pd
 import joblib
 
-def jw_sim(s1: str, s2: str) -> float:
-    """Return Jaro-Winkler similarity in [0,1]."""
-    try:
-        from rapidfuzz.distance import JaroWinkler as _JW
-        return _JW.normalized_similarity(s1, s2)
-    except ImportError:
-        try:
-            from jaro import jaro_winkler_metric as jw
-        except ImportError:
-            from jellyfish import jaro_winkler_similarity as jw
-        return jw(s1, s2)
-
-
-def normalize(text: str) -> str:
-    t = unicodedata.normalize("NFKC", text)
-    t = unidecode(t)
-    return t.lower()
+from common import find_subject, jw_sim, load_labels, merge_probabilities, normalize, unit_vectors
 
 
 def main():
@@ -40,48 +22,36 @@ def main():
     args = parser.parse_args()
 
     # Load data
-    df_taxo = pd.read_csv(args.taxo, header=None, dtype=str)
-    labels = df_taxo.iloc[:, 0].tolist()
+    labels = load_labels(args.taxo)
     embs = np.load(args.emb)
 
-    # Normalize labels for matching
-    norm_labels = [normalize(lbl) for lbl in labels]
-    seed_norm = normalize(args.subject)
-    if seed_norm in norm_labels:
-        seed_idx = norm_labels.index(seed_norm)
-    else:
+    seed_idx = find_subject(args.subject, labels)
+    if seed_idx is None:
         # fallback: find label with highest lexical similarity
-        sims = [jw_sim(args.subject, lbl) for lbl in labels]
+        sims = [jw_sim(normalize(args.subject), normalize(lbl)) for lbl in labels]
         seed_idx = int(np.argmax(sims))
         best = labels[seed_idx]
         print(f"Warning: exact match not found. Using closest label '{best}' (JW={sims[seed_idx]:.3f}) as seed.")
-        seed_norm = normalize(best)
 
     # Prepare classifier
     clf = joblib.load(args.model)
 
-    # Normalize embeddings
-    norms = np.linalg.norm(embs, axis=1, keepdims=True)
-    embs_norm = embs / np.clip(norms, a_min=1e-12, a_max=None)
-    seed_emb = embs_norm[seed_idx]
-
-    # For each label, compute features and predict
-    rows = []
-    for idx, lbl in enumerate(labels):
-        lex = jw_sim(labels[seed_idx], lbl)
-        cos = float(np.dot(embs_norm[idx], seed_emb))
-        prob = clf.predict_proba([[lex, cos]])[0][1]
-        pred = 1 if prob >= args.prob_threshold else 0
-        rows.append({
+    # Compute features and predictions for all labels at once
+    embs_norm = unit_vectors(embs)
+    probs, lexical, cosine = merge_probabilities(clf, labels[seed_idx], embs_norm[seed_idx], labels, embs_norm)
+    rows = [
+        {
             'seed_id': seed_idx,
             'seed_label': labels[seed_idx],
             'member_id': idx,
             'member_label': lbl,
-            'lexical_similarity': lex,
-            'cosine_similarity': cos,
-            'merge_probability': prob,
-            'include': bool(pred)
-        })
+            'lexical_similarity': lexical[idx],
+            'cosine_similarity': cosine[idx],
+            'merge_probability': probs[idx],
+            'include': bool(probs[idx] >= args.prob_threshold)
+        }
+        for idx, lbl in enumerate(labels)
+    ]
 
     df_out = pd.DataFrame(rows)
     # Filter included

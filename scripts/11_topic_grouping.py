@@ -3,18 +3,11 @@
 
 """11_topic_grouping.py — Given a seed taxonomy label, find all labels whose embeddings are similar above a threshold."""
 import argparse
-import unicodedata
-from text_unidecode import unidecode
 from pathlib import Path
 import numpy as np
 import pandas as pd
 
-
-def normalize(text: str) -> str:
-    """Normalize text to Unicode NFKC, strip accents, and lowercase."""
-    t = unicodedata.normalize("NFKC", text)
-    t = unidecode(t)
-    return t.lower()
+from common import find_subject, load_labels, unit_vectors
 
 
 def main():
@@ -23,7 +16,7 @@ def main():
     )
     parser.add_argument(
         "--taxo", default="data/taxo_raw.csv",
-        help="Path to the normalized taxonomy CSV (single-column labels)."
+        help="Path to the normalized taxonomy CSV (one entry per row)."
     )
     parser.add_argument(
         "--emb", default="data/embeddings.npy",
@@ -31,7 +24,7 @@ def main():
     )
     parser.add_argument(
         "--subject", required=True,
-        help="Seed taxonomy label to group around (exact match in taxonomy labels)."
+        help="Seed taxonomy label to group around (exact match with a whole entry or one of its levels)."
     )
     parser.add_argument(
         "--threshold", type=float, default=0.80,
@@ -44,15 +37,12 @@ def main():
     args = parser.parse_args()
 
     # Load labels
-    df_taxo = pd.read_csv(args.taxo, header=None, dtype=str)
-    labels = df_taxo.iloc[:, 0].tolist()
+    labels = load_labels(args.taxo)
 
     # Find seed index by normalized exact match
-    seed_norm = normalize(args.subject)
-    matches = [i for i, lbl in enumerate(labels) if normalize(lbl) == seed_norm]
-    if not matches:
+    seed_idx = find_subject(args.subject, labels)
+    if seed_idx is None:
         raise ValueError(f"Subject '{args.subject}' not found exactly in taxonomy labels.")
-    seed_idx = matches[0]
 
     # Load embeddings
     emb = np.load(args.emb)
@@ -60,8 +50,7 @@ def main():
         raise ValueError(f"Seed index {seed_idx} out of bounds for embeddings of shape {emb.shape}.")
 
     # Normalize embeddings for cosine similarity
-    norms = np.linalg.norm(emb, axis=1, keepdims=True)
-    emb_norm = emb / np.clip(norms, a_min=1e-12, a_max=None)
+    emb_norm = unit_vectors(emb)
     seed_emb = emb_norm[seed_idx]
 
     # Compute cosine similarity

@@ -6,44 +6,13 @@ import argparse
 import pandas as pd
 import numpy as np
 from pathlib import Path
-import unicodedata
 import joblib
-from text_unidecode import unidecode
 from sentence_transformers import SentenceTransformer
 import matplotlib.pyplot as plt
 from sklearn.metrics.pairwise import cosine_similarity
 from tqdm import tqdm
 
-def normalize(text: str) -> str:
-    """Normalize text to Unicode NFKC, strip accents, and lowercase."""
-    if not isinstance(text, str):
-        return ""
-    t = unicodedata.normalize("NFKC", text)
-    t = unidecode(t)
-    return t.lower()
-
-def jw_sim(s1: str, s2: str) -> float:
-    """Compute Jaro-Winkler similarity with fallbacks."""
-    # Try rapidfuzz
-    try:
-        from rapidfuzz.distance import JaroWinkler as _JW
-        return _JW.normalized_similarity(s1, s2)
-    except ImportError:
-        pass
-    # Try jaro_winkler package
-    try:
-        from jaro_winkler import jaro_winkler_similarity as jw
-        return jw(s1, s2)
-    except ImportError:
-        pass
-    # Try jellyfish
-    try:
-        from jellyfish import jaro_winkler_similarity as jw
-        return jw(s1, s2)
-    except ImportError:
-        # Last resort: character overlap ratio
-        set1, set2 = set(s1), set(s2)
-        return len(set1 & set2) / max(len(set1 | set2), 1)
+from common import SUMMARY_SHEET, jw_sim, normalize
 
 def get_article_text(input_path=None, text=None):
     """Get article text from file or direct input."""
@@ -228,7 +197,7 @@ def main():
     
     print("[classify_article] Analyzing themes...")
     for sheet in tqdm(xls_theme.sheet_names):
-        if sheet == 'Summary':
+        if sheet == SUMMARY_SHEET:
             continue
             
         # Load this theme's data
@@ -237,6 +206,9 @@ def main():
         if len(theme_df) == 0:
             continue
             
+        # Sheet names are shortened: take the theme from the entries
+        theme = theme_df['theme'].iloc[0]
+        
         # Get all entries
         all_entries = theme_df['label'].astype(str).tolist()
         
@@ -257,13 +229,13 @@ def main():
         top_scores = [similarities[i] for i in top_indices]
         
         # Compute lexical similarity between keywords and theme name
-        theme_kw_sim = jw_sim(" ".join(keywords), normalize(sheet))
+        theme_kw_sim = jw_sim(" ".join(keywords), normalize(theme))
         
         # Combined score (weighted) - prioritizing content similarity
         combined_score = 0.15 * avg_similarity + 0.65 * max_similarity + 0.2 * theme_kw_sim
         
         theme_scores.append({
-            'theme': sheet,
+            'theme': theme,
             'score': combined_score,
             'avg_similarity': avg_similarity,
             'max_similarity': max_similarity,
@@ -285,10 +257,10 @@ def main():
     
     print("[classify_article] Analyzing veille types...")
     # First get all sheet names
-    sheets = [sheet for sheet in xls_veille.sheet_names if sheet != 'Summary']
+    sheets = [sheet for sheet in xls_veille.sheet_names if sheet != SUMMARY_SHEET]
     
     # Load summary to get type count info
-    summary_df = pd.read_excel(xls_veille, 'Summary')
+    summary_df = pd.read_excel(xls_veille, SUMMARY_SHEET)
     
     # Process each veille type
     for sheet in tqdm(sheets):
@@ -298,8 +270,8 @@ def main():
         if len(veille_df) == 0:
             continue
             
-        # Get original veille type name from summary
-        sheet_info = summary_df[summary_df['Type'].str.contains(sheet, regex=False, na=False)]
+        # Get original veille type name from summary: sheet names are shortened
+        sheet_info = summary_df[summary_df['Sheet'] == sheet]
         if not sheet_info.empty:
             veille_type = sheet_info['Type'].iloc[0]
         else:

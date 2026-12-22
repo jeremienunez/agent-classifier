@@ -26,34 +26,16 @@ import argparse
 import logging
 import unicodedata
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Sequence, Tuple
 import re
 
 import numpy as np
 import pandas as pd
 import torch
 from text_unidecode import unidecode
-from tqdm import tqdm  # local import to avoid mandatory dep if not installed
+from tqdm import tqdm
 
-# ---------------------------------------------------------------------------
-# Similarity function (prefer rapidfuzz & C-extensions for speed)
-# ---------------------------------------------------------------------------
-
-try:
-    from rapidfuzz.distance import JaroWinkler as _JW  # type: ignore
-
-    def jw_sim(s1: str, s2: str) -> float:  # noqa: N802 – keep camelCase for clarity
-        """Return Jaro-Winkler similarity in [0,1] using rapidfuzz's fast C backend."""
-
-        return _JW.normalized_similarity(s1, s2)
-
-except ImportError:
-    try:
-        from jaro import jaro_winkler_metric as jw_sim  # type: ignore
-    except ImportError:
-        from jellyfish import jaro_winkler_similarity as jw_sim  # type: ignore  # noqa: F401
-
-    # rapidfuzz not available; jw_sim is provided by fallback implementation.
+from common import jw_sim
 
 # ---------------------------------------------------------------------------
 # Defaults (taken from sprint1.xml, overridable on the command line)
@@ -87,14 +69,19 @@ def load_taxonomy(path: Path, limit: int | None = None) -> Tuple[List[str], pd.D
 # Rule 5 — exact duplicates after normalisation
 # ---------------------------------------------------------------------------
 
-def rule5_exact_duplicates(labels: List[str], log_path: Path = LOG_PATH) -> List[Tuple[int, int]]:
-    """Return (src,target) merge pairs for exact duplicates after normalization, buffering logs for performance."""
+def rule5_exact_duplicates(
+    labels: List[str], log_path: Path = LOG_PATH, ids: Sequence[int] | None = None
+) -> List[Tuple[int, int]]:
+    """Return (src,target) merge pairs for exact duplicates after normalization, buffering logs for performance.
+
+    *ids* gives the taxonomy row of each label when *labels* is only a part of the taxonomy."""
+    ids = range(len(labels)) if ids is None else ids
     mapping: Dict[str, int] = {}
     merges: List[Tuple[int, int]] = []
     # buffer duplicate logs to avoid per-iteration file opens
     log_path.parent.mkdir(parents=True, exist_ok=True)
     fh = log_path.open("a", encoding="utf-8")
-    for idx, lbl in enumerate(labels):
+    for idx, lbl in zip(ids, labels):
         key = normalise(lbl)
         if key in mapping:
             merges.append((idx, mapping[key]))  # merge current into first occurrence
@@ -116,10 +103,13 @@ def rule1_similar_merge(
     lexical_threshold: float = LEXICAL_THRESHOLD,
     embed_threshold: float = EMBED_THRESHOLD,
     log_path: Path = LOG_PATH,
+    ids: Sequence[int] | None = None,
 ) -> List[Tuple[int, int]]:
     """Return list of merge pairs according to Rule 1 (JW & cosine).
-    Use Faiss for approximate neighbor search if available to avoid O(n²), else fallback to block-wise computation."""
+    Use Faiss for approximate neighbor search if available to avoid O(n²), else fallback to block-wise computation.
+    *ids* gives the taxonomy row of each label when *labels* is only a part of the taxonomy."""
 
+    ids = range(len(labels)) if ids is None else ids
     n = len(labels)
     if n == 0:
         return []
@@ -156,8 +146,8 @@ def rule1_similar_merge(
                         continue
                     lex_sim = jw_sim(labels[i], labels[j])
                     if lex_sim >= lexical_threshold:
-                        merges.append((j, i))
-                        fh.write(f"rule=sim-merge-1 src={j} tgt={i} jw={lex_sim:.3f}, cos={score:.3f}\n")
+                        merges.append((ids[j], ids[i]))
+                        fh.write(f"rule=sim-merge-1 src={ids[j]} tgt={ids[i]} jw={lex_sim:.3f}, cos={score:.3f}\n")
         return merges
 
     # Fallback: block-wise cosine computation
@@ -202,12 +192,12 @@ def rule1_similar_merge(
     for i, j in tqdm(zip(rows, cols), total=len(rows), desc="rule1", disable=len(rows) < 1000):
         lex_sim = jw_sim(labels[i], labels[j])
         if lex_sim >= lexical_threshold:
-            merges.append((j, i))  # keep left-most (smaller index = i)
+            merges.append((ids[j], ids[i]))  # keep left-most (smaller index = i)
             if callable(cos_lookup):
                 cos_val = cos_lookup(i, j)
             else:
                 cos_val = cos_lookup[i, j]
-            log_buffer.append(f"rule=sim-merge-1 src={j} tgt={i} jw={lex_sim:.3f}, cos={cos_val:.3f}\n")
+            log_buffer.append(f"rule=sim-merge-1 src={ids[j]} tgt={ids[i]} jw={lex_sim:.3f}, cos={cos_val:.3f}\n")
             if len(log_buffer) >= 1000:
                 fh.write("".join(log_buffer))
                 log_buffer.clear()
@@ -265,6 +255,9 @@ def main() -> None:
     if args.limit:
         embeddings = embeddings[: args.limit]
 
+    # Merge pairs refer to rows of the taxonomy file, also when only part of it is processed
+    ids: Sequence[int] = range(len(labels))
+
     # Optional regex-based filtering
     if args.filter:
         rx = re.compile(args.filter, flags=re.IGNORECASE)
@@ -275,13 +268,15 @@ def main() -> None:
 
         labels = [labels[i] for i in keep_idx]
         df = df.iloc[keep_idx].reset_index(drop=True)
-        embeddings = embeddings[keep_idx]
+        ids = keep_idx
+        if len(embeddings) != len(keep_idx):  # unless 02 was run with the same --filter
+            embeddings = embeddings[keep_idx]
         print(f"[apply_rules] filter='{args.filter}' → {len(labels)} rows remaining")
 
     # Rule application with progress metrics
     # Rule 5: exact duplicates
     print(f"[apply_rules] Starting Rule 5 (exact duplicates) on {len(labels)} labels")
-    merges5 = rule5_exact_duplicates(labels, log_path=args.log)
+    merges5 = rule5_exact_duplicates(labels, log_path=args.log, ids=ids)
     print(f"[apply_rules] Rule 5 completed: {len(merges5)} merges (exact duplicates)")
     # Rule 1: lexical + embedding similarity
     print(f"[apply_rules] Starting Rule 1 (Jaro-Winkler ≥ {args.lexical_threshold} & cosine ≥ {args.embed_threshold}) on {len(labels)} labels with block size={args.block_size}")
@@ -292,10 +287,12 @@ def main() -> None:
         lexical_threshold=args.lexical_threshold,
         embed_threshold=args.embed_threshold,
         log_path=args.log,
+        ids=ids,
     )
     print(f"[apply_rules] Rule 1 completed: {len(merges1)} merges (similarity)")
     # Combine results and report overall metrics
-    merges = merges5 + merges1
+    # An exact duplicate also satisfies Rule 1: keep each pair once
+    merges = list(dict.fromkeys(merges5 + merges1))
     total = len(merges)
     pct = (total / len(labels) * 100) if labels else 0
     print(f"[apply_rules] Total merges: {total} ({pct:.2f}% of {len(labels)} labels)")

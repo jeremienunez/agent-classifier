@@ -9,7 +9,7 @@ import pytest
 from .conftest import ROOT, SCRIPTS_DIR
 
 SCRIPTS = sorted(p.stem for p in SCRIPTS_DIR.glob("[0-9]*.py"))
-IMPORT_TO_PACKAGE = {"sklearn": "scikit-learn", "jaro": "jaro-winkler", "text_unidecode": "text-unidecode",
+IMPORT_TO_PACKAGE = {"sklearn": "scikit-learn", "text_unidecode": "text-unidecode",
                      "sentence_transformers": "sentence-transformers"}
 
 
