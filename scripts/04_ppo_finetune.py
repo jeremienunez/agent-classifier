@@ -75,6 +75,9 @@ def compute_reward(response: str, is_positive: bool) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Fine-tune LLM via PPO on taxonomy merge preferences.")
     parser.add_argument("--model", default="google/gemma-2b-it", help="HuggingFace model name.")
+    parser.add_argument("--taxo", type=Path, default=Path("data/taxo_raw.csv"), help="Normalised taxonomy CSV.")
+    parser.add_argument("--merges", type=Path, default=Path("data/merge_pairs.csv"), help="Merge pairs CSV.")
+    parser.add_argument("--log", type=Path, default=Path("logs/ppo_finetuning.log"), help="Training log file.")
     parser.add_argument("--batch-size", type=int, default=4, help="PPO batch size.")
     parser.add_argument("--learning-rate", type=float, default=1e-5, help="PPO learning rate.")
     parser.add_argument("--epochs", type=int, default=3, help="Number of training epochs.")
@@ -95,7 +98,7 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # Logging
-    log_path = Path("logs/ppo_finetuning.log")
+    log_path = args.log
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         filename=log_path,
@@ -146,8 +149,8 @@ def main() -> None:
         logging.getLogger(__name__).info(f"Resuming PPO from epoch {start_epoch}")
 
     # Data loading
-    labels = load_taxonomy(Path("data/taxo_raw.csv"))
-    merge_pairs = load_merge_pairs(Path("data/merge_pairs.csv"))
+    labels = load_taxonomy(args.taxo)
+    merge_pairs = load_merge_pairs(args.merges)
     prompts = build_prompts(labels, merge_pairs)
 
     # Ensure models on correct device

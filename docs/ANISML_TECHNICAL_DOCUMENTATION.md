@@ -47,7 +47,7 @@ anisml/                       # Project root
 │   ├── 19_group_by_veille_type.py
 │   ├── 20_visualize_veille_types.py
 │   └── 21_classify_new_article.py
-├── requirements.txt          # Strictly pinned Python dependencies
+├── requirements.txt          # Python dependencies (version ranges)
 └── README.md                 # Quick start and overview
 ```  
 
@@ -79,7 +79,7 @@ anisml/                       # Project root
 
 - **Purpose:** Convert each taxonomy row into a text string and compute embeddings.
 - **Supported models:**
-  - `miniLM` (default): Sentence-Transformers all-MiniLM-L6-v2 with CLS pooling
+  - `miniLM` (default): Sentence-Transformers all-MiniLM-L6-v2 with its own mean pooling
   - `gemma`: HF AutoModel (google/gemma-2b-it) with CLS pooling + HW accelerate
   - `deepseek`: HF AutoModel (deepseek-ai/deepseek-r1-3b)
 - **Key features:**
@@ -116,7 +116,7 @@ anisml/                       # Project root
   - Loads base and reference models with value heads
   - Builds prompts from `data/taxo_raw.csv` & `data/merge_pairs.csv`
   - Implements PPO training loop with logging and checkpointing
-- **Usage:** See script docstring; requires gated model access for `google/gemma-2b-it`.
+- **Usage:** See section 13.2; requires gated model access for `google/gemma-2b-it`.
 
 ### 4.5 05_evaluate.py
 
@@ -172,7 +172,7 @@ anisml/                       # Project root
 - **Features:** XML parsing, rule summary with priorities and descriptions.
 - **Usage:**
   ```bash
-  python scripts/09_export_rules.py --rules .cursor/rules/sprint1.xml --output data/rules_summary.csv
+  python scripts/09_export_rules.py --xml .cursor/rules/sprint1.xml --output data/rules_summary.csv
   ```
 
 ### 4.10 10_group_compartments.py
@@ -323,7 +323,7 @@ anisml/                       # Project root
 
 ## 6. Customization & Extension
 
-- **Thresholds:** Adjust `LEXICAL_THRESHOLD` & `EMBED_THRESHOLD` in `03_apply_rules.py` or via Cursor XML.
+- **Thresholds:** Pass `--lexical-threshold` & `--embed-threshold` to `03_apply_rules.py`. The values in the Cursor XML are not read by the script.
 - **Block size:** Tune `--block-size` to balance memory vs. speed.
 - **Models:** Add new entries to `_MODEL_REGISTRY` in `02_vectorize.py` for other embeddings.
 - **New rules:** Define additional `<cursorRule>` entries in `.cursor/rules/sprint1.xml` and implement in `03_apply_rules.py`.
@@ -352,15 +352,12 @@ All merge, split, flag and attach logic is defined in `.cursor/rules/sprint1.xml
 
 ## 9. Integration & CI/CD
 - **Pre-commit hooks:** Add linting for Python (e.g., `ruff`), formatting (`black`), and XML schema validation for `.cursor/rules/*.xml`.
-- **Automated runs:** Configure GitHub Actions (or GitLab CI) to:
-  1. Build the venv and install dependencies.
-  2. Run `scripts/01_collect_normalize.py` → `scripts/03_apply_rules.py` → `scripts/05_evaluate.py` as smoke tests.
-  3. Execute unit tests in `tests/` and fail on regressions.
+- **Automated runs:** `.github/workflows/tests.yml` installs the dependencies and runs the tests in `tests/` on every pull request and on `main`.
 - **Scheduled tasks:** Use cron or GitHub scheduled workflows to update the taxonomy weekly and notify stakeholders on changes (e.g., via email or Slack webhook).
 
 ## 10. Troubleshooting
 - **Empty or corrupt `embeddings.npy`:** Check that `scripts/02_vectorize.py` ran without errors; verify disk space.
-- **No merges produced:** Confirm thresholds (`LEXICAL_THRESHOLD`, `EMBED_THRESHOLD`) and input data quality; inspect `logs/cot.log` for rule decisions.
+- **No merges produced:** Confirm thresholds (`--lexical-threshold`, `--embed-threshold`) and input data quality; inspect `logs/cot.log` for rule decisions.
 - **Slow performance or OOM:** Lower `--block-size`, enable Faiss for approximate nearest neighbors, or increase available RAM.
 - **Log directory missing:** Scripts will auto-create `logs/`; ensure file permissions allow this.
 
@@ -369,10 +366,10 @@ All merge, split, flag and attach logic is defined in `.cursor/rules/sprint1.xml
 >A1. Add your model to `_MODEL_REGISTRY` in `02_vectorize.py` and implement its loader in `_load_*_encoder`, then pass `--model yourModel`.
 
 **Q2. How do I adjust merge thresholds?**
->A2. Modify `LEXICAL_THRESHOLD` or `EMBED_THRESHOLD` constants in `03_apply_rules.py`, or override via environment variables if exposed.
+>A2. Pass `--lexical-threshold` or `--embed-threshold` to `03_apply_rules.py`.
 
 **Q3. Can I preview merge pairs before export?**
->A3. Yes—`data/merge_pairs.csv` contains all candidate merges; open it in a spreadsheet or use `scripts/05_evaluate.py` with `--verbose` flag (if added).
+>A3. Yes—`data/merge_pairs.csv` contains all candidate merges; open it in a spreadsheet or use `scripts/05_evaluate.py` for the totals.
 
 **Q4. How to retrain the agent classifier?**
 >A4. Rerun `scripts/07_train_agent_classifier.py` after adjusting positive/negative sampling ratios or feature engineering.
@@ -398,15 +395,14 @@ All merge, split, flag and attach logic is defined in `.cursor/rules/sprint1.xml
 
 ### 13.1 Agent Classifier Capabilities
 - **Binary Merge Prediction:** Uses logistic regression on lexical (Jaro-Winkler) and embedding cosine similarity to predict whether two labels should merge.  
-- **High Accuracy & Speed:** Near-perfect performance on known merge pairs and sub-millisecond per-pair inference.  
+- **Training labels:** The positive pairs come from the merge rules, so the scores printed by step 07 measure agreement with those rules, not accuracy against human annotations.  
 - **Batch Inference:** Apply the classifier to all candidate pairs generated by `03_apply_rules.py` for secondary filtering or confidence scoring.  
 - **Model Export & Loading:** The trained model is saved to `models/agent_classifier.joblib` and can be loaded in custom Python code or services.
 
 ### 13.2 PPO Fine-Tuned LLM Agent
 - **Interactive Merge Assistant:** A language model fine-tuned via PPO (`scripts/04_ppo_finetune.py`) to generate or verify merge suggestions conversationally.  
 - **Preference-Based Learning:** Uses positive and negative merge examples (`data/merge_pairs.csv`) to align the model's outputs with domain rules.  
-- **Chain-of-Thought Integration:** Logs reasoning steps into `logs/cot.log` for transparency and audit.  
-- **Checkpointing & Resuming:** Checkpoints are written to `models/ppo_checkpoints/` to allow long-running training to resume.  
+- **Checkpointing & Resuming:** Checkpoints are written to `<output-dir>/checkpoints/` to allow long-running training to resume.  
 
 #### Usage
 ```bash
@@ -414,7 +410,7 @@ source .venv/bin/activate
 python scripts/04_ppo_finetune.py \
   --taxo data/taxo_raw.csv \
   --merges data/merge_pairs.csv \
-  --output-model models/ppo_agent \
+  --output-dir models/ppo_agent \
   --batch-size 8 \
   --epochs 3
 ```

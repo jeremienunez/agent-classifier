@@ -416,6 +416,7 @@ def main():
     print(f"[classify_article] Classification results saved to {output_path}")
     
     # Plot results
+    Path(args.viz).parent.mkdir(parents=True, exist_ok=True)
     plot_classification_results(theme_scores, veille_scores, args.viz)
     print(f"[classify_article] Visualization saved to {args.viz}")
 
