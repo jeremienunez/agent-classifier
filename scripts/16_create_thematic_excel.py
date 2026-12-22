@@ -9,14 +9,8 @@ from pathlib import Path
 from sklearn.cluster import KMeans
 from collections import defaultdict
 from tqdm import tqdm
-import unicodedata
-from text_unidecode import unidecode
 
-def normalize(text: str) -> str:
-    """Normalize text to Unicode NFKC, strip accents, and lowercase."""
-    t = unicodedata.normalize("NFKC", text)
-    t = unidecode(t)
-    return t.lower()
+from common import SUMMARY_SHEET, load_labels, normalize, sheet_name, unique_name
 
 def get_top_keywords(data, clusters, labels, n_terms=5):
     """Extract most representative words for each cluster."""
@@ -75,8 +69,7 @@ def main():
 
     # Load taxonomy and embeddings
     print(f"[thematic_excel] Loading taxonomy from {args.taxo}")
-    df_taxo = pd.read_csv(args.taxo, header=None, dtype=str)
-    labels = df_taxo.iloc[:, 0].tolist()
+    labels = load_labels(args.taxo)
     
     print(f"[thematic_excel] Loading embeddings from {args.emb}")
     embeddings = np.load(args.emb)
@@ -104,15 +97,9 @@ def main():
     
     # Create meaningful names for each cluster
     for cluster_id, top_words in topics.items():
-        theme_names[cluster_id] = name_cluster(top_words, cluster_labels[cluster_id][:10])
-    
-    # Create a mapping from original to normalized forms for exact matching of duplicates
-    norm_to_orig = {}
-    for label in labels:
-        norm = normalize(label)
-        if norm not in norm_to_orig:
-            norm_to_orig[norm] = []
-        norm_to_orig[norm].append(label)
+        # Two clusters can share their top words: keep their names apart, or one would replace the other
+        name = name_cluster(top_words, cluster_labels[cluster_id][:10])
+        theme_names[cluster_id] = unique_name(name, theme_names.values())
     
     # Create dataframes for each theme
     theme_dfs = {}
@@ -138,25 +125,24 @@ def main():
     
     print(f"[thematic_excel] Writing Excel workbook to {output_path}...")
     with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
+        used_sheets = set()
+        sheets = {theme: sheet_name(theme, used_sheets) for theme in theme_dfs}
+        
         # Add a summary sheet
         summary_rows = []
         for theme, df in theme_dfs.items():
             summary_rows.append({
                 'Theme': theme,
                 'Count': len(df),
-                'Examples': ', '.join(df['label'].head(3).tolist())
+                'Examples': ', '.join(df['label'].head(3).tolist()),
+                'Sheet': sheets[theme]
             })
         summary_df = pd.DataFrame(summary_rows)
-        summary_df.to_excel(writer, sheet_name='Summary', index=False)
+        summary_df.to_excel(writer, sheet_name=SUMMARY_SHEET, index=False)
         
         # Add each theme as a sheet
         for theme, df in theme_dfs.items():
-            # Make sheet name Excel-compatible (max 31 chars, no special chars)
-            sheet_name = "".join(c for c in theme[:31] if c.isalnum() or c in " _").strip()
-            if not sheet_name:
-                sheet_name = f"Theme_{list(theme_dfs.keys()).index(theme)}"
-            
-            df.to_excel(writer, sheet_name=sheet_name, index=False)
+            df.to_excel(writer, sheet_name=sheets[theme], index=False)
     
     print(f"[thematic_excel] Successfully wrote {args.n_themes} thematic sheets to {output_path}")
 

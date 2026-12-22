@@ -6,6 +6,31 @@ import argparse
 import pandas as pd
 from pathlib import Path
 
+from common import SUMMARY_SHEET, sheet_name
+
+
+def customize_themes(sheets, theme_mapping, reassignments):
+    """Return {theme: entries} after renaming the themes, then moving the reassigned entries.
+
+    *sheets* holds one table (label_id, label, theme) per original theme. Themes given the same new
+    name are merged. A reassignment names the original theme of the entry and where it has to go.
+    """
+    entries = pd.concat(sheets, ignore_index=True)
+    original_theme = entries['theme']
+    entries['theme'] = original_theme.map(lambda name: theme_mapping.get(name, name))
+
+    for row in reassignments.itertuples(index=False):
+        selected = (entries['label_id'] == row.label_id) & (original_theme == row.old_theme)
+        if not selected.any():
+            print(f"[customize_thematic] Warning: entry {row.label_id} is not in theme '{row.old_theme}', reassignment ignored.")
+            continue
+        entries.loc[selected, 'theme'] = theme_mapping.get(row.new_theme, row.new_theme)
+
+    return {
+        theme: group.sort_values('label').reset_index(drop=True)
+        for theme, group in entries.groupby('theme', sort=False)
+    }
+
 
 def main():
     parser = argparse.ArgumentParser(description="Customize thematic Excel workbook.")
@@ -61,124 +86,41 @@ def main():
         print(f"[customize_thematic] Format: label_id,label,old_theme,new_theme")
         print(f"[customize_thematic] Then run this script again.")
         
-        # If both files need to be created, exit now
-        if not mapping_path.exists():
-            return
-    
-    # Load mapping and reassignment files if they exist
-    if mapping_path.exists():
-        theme_mapping_df = pd.read_csv(mapping_path)
-        theme_mapping = dict(zip(theme_mapping_df['old_theme'], theme_mapping_df['new_theme']))
-    else:
-        theme_mapping = {}
+    # Load mapping and reassignment files
+    mapping_df = pd.read_csv(mapping_path, dtype=str)
+    mapping_df['new_theme'] = mapping_df['new_theme'].fillna(mapping_df['old_theme'])
+    theme_mapping = dict(zip(mapping_df['old_theme'], mapping_df['new_theme']))
+    reassign_df = pd.read_csv(reassign_path)
 
-    if reassign_path.exists() and reassign_path.stat().st_size > 5:  # Not empty
-        reassign_df = pd.read_csv(reassign_path)
-        has_reassignments = len(reassign_df) > 0
-    else:
-        has_reassignments = False
-
-    # Load the Excel file
+    # Load the theme sheets
     xls = pd.ExcelFile(args.input)
-    sheet_names = xls.sheet_names
-    
+    sheets = [pd.read_excel(xls, name) for name in xls.sheet_names if name != SUMMARY_SHEET]
+    themes = customize_themes(sheets, theme_mapping, reassign_df)
+
     # Create a new Excel file with renamed sheets and reassigned entries
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    
-    with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
-        # First, load the summary
-        summary_df = pd.read_excel(xls, 'Summary')
-        
-        # Update theme names in summary
-        if theme_mapping:
-            summary_df['Theme'] = summary_df['Theme'].map(lambda x: theme_mapping.get(x, x))
-        
-        # Write updated summary
-        summary_df.to_excel(writer, sheet_name='Summary', index=False)
-        
-        # Process each original sheet (except Summary)
-        for sheet_name in sheet_names:
-            if sheet_name == 'Summary':
-                continue
-            
-            # Load this sheet's data
-            df = pd.read_excel(xls, sheet_name)
-            old_theme = df['theme'].iloc[0] if not df.empty else sheet_name
-            
-            # Rename theme in the data
-            if old_theme in theme_mapping:
-                new_theme = theme_mapping[old_theme]
-                df['theme'] = new_theme
-            else:
-                new_theme = old_theme
-            
-            # Handle reassignments if any
-            reassigned_ids = []
-            if has_reassignments:
-                # Find entries to reassign from this theme
-                to_reassign = reassign_df[reassign_df['old_theme'] == old_theme]
-                if len(to_reassign) > 0:
-                    reassigned_ids = to_reassign['label_id'].tolist()
-                    # Remove reassigned entries from current theme
-                    df = df[~df['label_id'].isin(reassigned_ids)]
-            
-            # Make Excel-compatible sheet name
-            new_sheet_name = "".join(c for c in new_theme[:31] if c.isalnum() or c in " _").strip()
-            if not new_sheet_name:
-                new_sheet_name = f"Theme_{sheet_names.index(sheet_name)}"
-            
-            # Write the updated sheet
-            df.to_excel(writer, sheet_name=new_sheet_name, index=False)
-        
-        # Handle items that need to be reassigned to different themes
-        if has_reassignments:
-            # Group by new theme
-            for new_theme, group in reassign_df.groupby('new_theme'):
-                # Make Excel-compatible sheet name
-                new_sheet_name = "".join(c for c in new_theme[:31] if c.isalnum() or c in " _").strip()
-                if not new_sheet_name:
-                    continue
-                
-                # Check if this sheet already exists (we need to append)
-                if new_sheet_name in writer.sheets:
-                    existing_df = pd.read_excel(output_path, sheet_name=new_sheet_name)
-                    
-                    # Create entries to add
-                    to_add = []
-                    for _, row in group.iterrows():
-                        to_add.append({
-                            'label_id': row['label_id'],
-                            'label': row['label'],
-                            'theme': new_theme
-                        })
-                    
-                    # Combine and sort
-                    combined_df = pd.concat([existing_df, pd.DataFrame(to_add)])
-                    combined_df = combined_df.sort_values('label')
-                    
-                    # Write back
-                    combined_df.to_excel(writer, sheet_name=new_sheet_name, index=False)
-                else:
-                    # This is a completely new theme, create it from scratch
-                    entries = []
-                    for _, row in group.iterrows():
-                        entries.append({
-                            'label_id': row['label_id'],
-                            'label': row['label'],
-                            'theme': new_theme
-                        })
-                    
-                    new_df = pd.DataFrame(entries)
-                    new_df = new_df.sort_values('label')
-                    new_df.to_excel(writer, sheet_name=new_sheet_name, index=False)
-    
-    print(f"[customize_thematic] Successfully customized thematic Excel at {output_path}")
-    if theme_mapping:
-        print(f"[customize_thematic] Applied {len(theme_mapping)} theme name changes")
-    if has_reassignments:
-        print(f"[customize_thematic] Processed {len(reassign_df)} manual reassignments")
+    used_sheets = set()
+    sheet_names = {theme: sheet_name(theme, used_sheets) for theme in themes}
+    summary_df = pd.DataFrame([
+        {
+            'Theme': theme,
+            'Count': len(df),
+            'Examples': ', '.join(df['label'].head(3).astype(str)),
+            'Sheet': sheet_names[theme]
+        }
+        for theme, df in themes.items()
+    ])
 
+    with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
+        summary_df.to_excel(writer, sheet_name=SUMMARY_SHEET, index=False)
+        for theme, df in themes.items():
+            df.to_excel(writer, sheet_name=sheet_names[theme], index=False)
+
+    print(f"[customize_thematic] Successfully customized thematic Excel at {output_path}")
+    renamed = sum(old != new for old, new in theme_mapping.items())
+    print(f"[customize_thematic] Applied {renamed} theme name changes")
+    print(f"[customize_thematic] Read {len(reassign_df)} manual reassignments")
 
 if __name__ == '__main__':
     main() 

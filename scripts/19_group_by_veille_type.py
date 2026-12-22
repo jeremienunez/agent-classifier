@@ -5,17 +5,9 @@
 import argparse
 import pandas as pd
 from pathlib import Path
-import unicodedata
-from text_unidecode import unidecode
 from openpyxl.utils import get_column_letter
 
-def normalize(text: str) -> str:
-    """Normalize text to Unicode NFKC, strip accents, and lowercase."""
-    if not isinstance(text, str):
-        return ""
-    t = unicodedata.normalize("NFKC", text)
-    t = unidecode(t)
-    return t.lower()
+from common import SUMMARY_SHEET, normalize, sheet_name
 
 def sniff_sep(file_path: str) -> str:
     """Detect delimiter by comparing tab and comma counts in the header line."""
@@ -62,7 +54,8 @@ def main():
     print(f"[group_by_veille] Grouping entries by {veille_col}")
     
     # Clean and normalize type de veille values
-    df['type_normalized'] = df[veille_col].fillna("unknown").apply(normalize)
+    df[veille_col] = df[veille_col].fillna("Unknown")
+    df['type_normalized'] = df[veille_col].apply(normalize)
     
     # Get unique types
     unique_types = df['type_normalized'].dropna().unique().tolist()
@@ -79,11 +72,14 @@ def main():
     with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
         # Create summary sheet first
         summary_rows = []
+        used_sheets = set()
+        sheets = {}
         for type_name in unique_types:
             if not type_name or str(type_name).strip() == '':
                 continue
             group_df = df[df['type_normalized'] == type_name]
             type_display = group_df[veille_col].iloc[0]
+            sheets[type_name] = sheet_name(type_display, used_sheets)
             # Determine if any domain or subdomain matches QSE terms
             all_domains = group_df[domain_col].fillna('').apply(normalize)
             all_subs = group_df[subdomain_col].fillna('').apply(normalize)
@@ -92,19 +88,19 @@ def main():
             summary_rows.append({
                 'Type': type_display,
                 'Count': len(group_df),
-                'QSE': 'Yes' if is_qse else 'No'
+                'QSE': 'Yes' if is_qse else 'No',
+                'Sheet': sheets[type_name]
             })
 
         summary_df = pd.DataFrame(summary_rows)
         summary_df = summary_df.sort_values('Count', ascending=False)
-        summary_df.to_excel(writer, sheet_name='Summary', index=False)
+        summary_df.to_excel(writer, sheet_name=SUMMARY_SHEET, index=False)
         
         # Create a sheet for each type de veille listing domains and subdomains
         for type_name in unique_types:
             if not type_name or str(type_name).strip() == '':
                 continue
             group_df = df[df['type_normalized'] == type_name]
-            type_display = group_df[veille_col].iloc[0]
             # Extract unique domain/subdomain combos
             dom_sub_df = group_df[[domain_col, subdomain_col]].drop_duplicates().fillna('')
             # Determine sheet-level QSE flag: if any domaine or sous-domaine contains QSE terms
@@ -115,20 +111,16 @@ def main():
             # Apply QSE flag uniformly per sheet
             dom_sub_df['QSE'] = 'Yes' if sheet_is_qse else 'No'
             sheet_df = dom_sub_df
-            # Make sheet name Excel-compatible
-            sheet_name = "".join(c for c in type_display[:31] if c.isalnum() or c in " _").strip()
-            if not sheet_name:
-                sheet_name = f"Type_{unique_types.index(type_name)}"
-            sheet_df.to_excel(writer, sheet_name=sheet_name, index=False)
+            sheet_df.to_excel(writer, sheet_name=sheets[type_name], index=False)
             # Make subdomain columns accessible: apply auto-filter and freeze row
-            ws = writer.sheets[sheet_name]
+            ws = writer.sheets[sheets[type_name]]
             max_row, max_col = sheet_df.shape
             col_letter = get_column_letter(max_col)
             # Set filter over all columns
             ws.auto_filter.ref = f"A1:{col_letter}{max_row+1}"
             # Freeze the header row
             ws.freeze_panes = "A2"
-    print(f"[group_by_veille] Successfully wrote {len(unique_types)} type de veille sheets to {output_path}")
+    print(f"[group_by_veille] Successfully wrote {len(sheets)} type de veille sheets to {output_path}")
 
 if __name__ == '__main__':
     main() 
