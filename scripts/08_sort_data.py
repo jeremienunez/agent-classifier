@@ -28,7 +28,7 @@ def extract_is_match(x: str) -> bool:
         return bool(d.get("isMatch", False))
     except Exception:
         # Fallback regex
-        m = re.search(r'isMatch\s*:\s*(true|false)', x, flags=re.IGNORECASE)
+        m = re.search(r'isMatch["\']?\s*:\s*(true|false)', x, flags=re.IGNORECASE)
         if m:
             return m.group(1).lower() == "true"
         return False
@@ -51,7 +51,7 @@ def main():
     df['isMatch'] = df[enrichment_col].progress_apply(extract_is_match)
 
     # Sort by isMatch descending
-    df_sorted = df.sort_values(by='isMatch', ascending=False).reset_index(drop=True)
+    df_sorted = df.sort_values(by='isMatch', ascending=False, kind='stable').reset_index(drop=True)
 
     # Write output
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)

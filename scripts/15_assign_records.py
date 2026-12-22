@@ -7,40 +7,10 @@ import pandas as pd
 import numpy as np
 from pathlib import Path
 import joblib
-import unicodedata
-from text_unidecode import unidecode
 from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
 
-
-def normalize(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text)
-    text = unidecode(text)
-    return text.lower()
-
-
-def jw_sim(s1: str, s2: str) -> float:
-    """Compute Jaro-Winkler similarity with fallbacks."""
-    # 1. Try rapidfuzz
-    try:
-        from rapidfuzz.distance import JaroWinkler as _JW
-        return _JW.normalized_similarity(s1, s2)
-    except ImportError:
-        pass
-    # 2. Try jaro_winkler package
-    try:
-        from jaro_winkler import jaro_winkler_similarity as jw
-        return jw(s1, s2)
-    except ImportError:
-        pass
-    # 3. Try jellyfish
-    try:
-        from jellyfish import jaro_winkler_similarity as jw
-        return jw(s1, s2)
-    except ImportError:
-        # 4. Last resort: character overlap ratio
-        set1, set2 = set(s1), set(s2)
-        return len(set1 & set2) / max(len(set1 | set2), 1)
+from common import load_labels, merge_probabilities, normalize, unit_vectors
 
 
 # Add utility to sniff delimiter
@@ -73,35 +43,25 @@ def main():
         titles = df_rec.iloc[:, idx].astype(str).tolist()
 
     # Load taxonomy labels and embeddings
-    df_taxo = pd.read_csv(args.taxo, header=None, dtype=str)
-    taxo_labels = df_taxo.iloc[:, 0].tolist()
-    taxo_embs = np.load(args.taxo_emb)
-
-    # Normalize taxonomy embeddings
-    norms = np.linalg.norm(taxo_embs, axis=1, keepdims=True)
-    taxo_norm = taxo_embs / np.clip(norms, a_min=1e-12, a_max=None)
+    taxo_labels = load_labels(args.taxo)
+    taxo_norm = unit_vectors(np.load(args.taxo_emb))
 
     # Load classifier
     clf = joblib.load(args.model)
 
+    # Taxonomy labels are normalized, so titles are compared in the same form
+    norm_titles = [normalize(title) for title in titles]
+
     # Compute record embeddings
     model = SentenceTransformer(args.emb_model)
-    rec_embs = model.encode(titles, show_progress_bar=True, convert_to_numpy=True)
-    rec_norm = rec_embs / np.clip(np.linalg.norm(rec_embs, axis=1, keepdims=True), a_min=1e-12, a_max=None)
+    rec_norm = unit_vectors(model.encode(norm_titles, show_progress_bar=True, convert_to_numpy=True))
 
     # Iterate and assign
     results = []
-    for i, title in enumerate(tqdm(titles, desc="Classifying records")):
-        best_prob = -1.0
-        best_j = None
-        lex_norm = normalize(title)
-        for j, lab in enumerate(taxo_labels):
-            lex_sim = jw_sim(title, lab)
-            cos_sim = float(np.dot(rec_norm[i], taxo_norm[j]))
-            prob = clf.predict_proba([[lex_sim, cos_sim]])[0][1]
-            if prob > best_prob:
-                best_prob = prob
-                best_j = j
+    for i, title in enumerate(tqdm(norm_titles, desc="Classifying records")):
+        probs, _, _ = merge_probabilities(clf, title, rec_norm[i], taxo_labels, taxo_norm)
+        best_j = int(np.argmax(probs))
+        best_prob = float(probs[best_j])
         # Append result
         results.append({
             **df_rec.iloc[i].to_dict(),

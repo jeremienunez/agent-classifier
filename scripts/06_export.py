@@ -18,7 +18,7 @@ def main():
     args = parser.parse_args()
 
     # Load data
-    df = pd.read_csv(args.taxo, header=None)
+    df = pd.read_csv(args.taxo, header=None, dtype=str, keep_default_na=False)
     df_merges = pd.read_csv(args.merges)
 
     # Identify merged source rows
