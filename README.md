@@ -32,7 +32,16 @@ search in step 03) and `squarify` (treemap in step 20, a pie chart otherwise).
 
 ## Input
 
-A CSV or TSV file with one row per taxonomy entry. Steps 19 and 21 need the
+A CSV or TSV file with one row per taxonomy entry, one column per level. If its
+first line names the columns, say so in step 1, and list the columns that make
+up an entry; the others (comments, flags) are left out:
+
+```bash
+python scripts/01_collect_normalize.py --sources data.csv \
+  --header --columns TYPEDEVEILLE THEMATIQUE SECTION DOMAINE SOUSDOMAINE
+```
+
+An entry is then written with all its levels: `level 1 | level 2 | level 3`. Steps 19 and 21 need the
 columns `TYPEDEVEILLE`, `DOMAINE` and `SOUSDOMAINE`; step 08 reads an `isMatch`
 flag in the last column. Generated files go to `data/`, `models/` and `logs/`,
 which git ignores.
@@ -44,7 +53,7 @@ ones, and every path is an option (`--help` lists them).
 
 | Step | Script | Reads | Writes |
 | --- | --- | --- | --- |
-| 1 | `01_collect_normalize.py --sources data.csv` | source files | `data/taxo_raw.csv` |
+| 1 | `01_collect_normalize.py` (command above) | source files | `data/taxo_raw.csv` |
 | 2 | `02_vectorize.py` | 1 | `data/embeddings.npy`, `data/embeddings_meta.json` |
 | 3 | `03_apply_rules.py` | 1, 2 | `data/merge_pairs.csv`, `logs/cot.log` |
 | 4 | `05_evaluate.py` | 1, 3 | merge statistics, printed |
@@ -63,7 +72,8 @@ ones, and every path is an option (`--help` lists them).
 | 17 | `21_classify_new_article.py --input article.txt` | 13, 15 | `data/article_classification.xlsx`, `.png` |
 
 The first run of step 13 only writes `data/theme_mapping.csv`, a template you
-can edit to rename themes; the second run applies it.
+can edit to rename themes, or to merge themes by giving them the same name; the
+second run applies it. `data/reassignments.csv` moves single entries.
 
 Outside that chain:
 
@@ -102,12 +112,12 @@ The same command runs on every pull request (`.github/workflows/tests.yml`).
 
 ## Known limits
 
-- Step 13 (`13_classify_all_groups.py`) needs `pip install rapidfuzz`, which is
-  not in the requirements: its fallback imports a module that does not exist.
-- The merge step compares whole rows, but steps 10 to 16 read only the first
-  column as the label of an entry. They are right only for a one-column file.
 - `04_ppo_finetune.py` stops at its first training step: it calls trl 0.8 with
   a batch in a form that version refuses.
+- Merges are not followed from one to the next: if entry C merges into B and B
+  into A, step 10 shows two groups, B with C and A with B.
+- `21_classify_new_article.py` loads the classifier of step 7 but scores
+  articles by similarity only.
 - There is no measured accuracy: the repository has no annotated reference set.
 
 ## Planned, not started
