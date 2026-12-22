@@ -30,6 +30,36 @@ pip install "torch>=2.4,<3" --index-url https://download.pytorch.org/whl/cpu
 Two packages are used only if you add them: `faiss-cpu` (faster neighbour
 search in step 03) and `squarify` (treemap in step 20, a pie chart otherwise).
 
+## Try it
+
+```bash
+python scripts/run_pipeline.py --demo
+```
+
+This writes a small invented corpus (three made-up types of watch: bicycle,
+garden, library), runs every step on it and leaves five Excel workbooks in
+`data/demo/`. It takes about half a minute on a CPU and downloads nothing: the
+demo uses the `hashing` encoder, which compares spelling, not meaning.
+
+On your own files:
+
+```bash
+python scripts/run_pipeline.py --source data.csv --workdir data/run1 \
+  --records articles.csv --title-col titre --article article.txt
+```
+
+`--records` (a CSV of article titles) and `--article` (one text file) are
+optional; without them steps 15 and 21 are skipped. `--columns` names the levels
+if they differ from `TYPEDEVEILLE THEMATIQUE SECTION DOMAINE SOUSDOMAINE`.
+
+| Workbook | Content |
+| --- | --- |
+| `taxonomy_groups.xlsx` | groups of entries that say the same thing |
+| `thematic_taxonomy_custom.xlsx` | one sheet per theme |
+| `veille_types.xlsx` | one sheet per type of watch |
+| `record_classification.xlsx` | the taxonomy entry given to each title |
+| `article_classification.xlsx` | theme and type of watch of one article |
+
 ## Input
 
 A CSV or TSV file with one row per taxonomy entry, one column per level. If its
@@ -48,7 +78,8 @@ which git ignores.
 
 ## Steps, in order
 
-Run them from the repository root. Each step reads files written by earlier
+`run_pipeline.py` runs them in this order, except that it places articles last.
+To run one by hand, start from the repository root. Each step reads files written by earlier
 ones, and every path is an option (`--help` lists them).
 
 | Step | Script | Reads | Writes |
@@ -89,11 +120,13 @@ Outside that chain:
 
 | Setting | Option | Default |
 | --- | --- | --- |
-| Embedding model | `02 --model` | `miniLM` (`gemma` and `deepseek` also exist) |
+| Embedding model | `02 --model` | `miniLM` (also `gemma`, `deepseek`, `hashing`) |
 | Batch size | `02 --batch-size` | 64 |
 | Jaro-Winkler threshold for a merge | `03 --lexical-threshold` | 0.80 |
 | Cosine threshold for a merge | `03 --embed-threshold` | 0.85 |
 | Memory limit of the comparison | `03 --block-size` | whole matrix at once |
+| Encoder for articles, the same as in step 2 | `15`, `21 --emb-model` | `all-MiniLM-L6-v2` |
+| Negative examples for the classifier | `07 --neg-sample` | 10000 |
 | Classifier threshold | `12`, `13 --prob-threshold` | 0.5 |
 | Number of themes | `16 --n-themes` | 12 |
 
@@ -118,6 +151,11 @@ The same command runs on every pull request (`.github/workflows/tests.yml`).
   into A, step 10 shows two groups, B with C and A with B.
 - `21_classify_new_article.py` loads the classifier of step 7 but scores
   articles by similarity only.
+- Entries that share their upper levels look alike once written in full, so the
+  default thresholds can merge neighbours. Read `merge_pairs.csv` before using
+  the result, and raise the thresholds if needed.
+- With few merge pairs, 10,000 negative examples teach the classifier to group
+  nothing. Lower `--neg-sample` in that case.
 - There is no measured accuracy: the repository has no annotated reference set.
 
 ## Planned, not started

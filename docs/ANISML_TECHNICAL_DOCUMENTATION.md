@@ -27,6 +27,8 @@ anisml/                       # Project root
 │   └── agent_classifier.joblib
 ├── scripts/                  # Python scripts for each pipeline step
 │   ├── common.py             # Labels, similarity and sheet names shared by the steps
+│   ├── encoders.py           # Encoders for articles: SentenceTransformer or hashing
+│   ├── run_pipeline.py       # Runs the whole pipeline
 │   ├── 01_collect_normalize.py
 │   ├── 02_vectorize.py
 │   ├── 03_apply_rules.py
@@ -85,6 +87,7 @@ anisml/                       # Project root
   - `miniLM` (default): Sentence-Transformers all-MiniLM-L6-v2 with its own mean pooling
   - `gemma`: HF AutoModel (google/gemma-2b-it) with CLS pooling + HW accelerate
   - `deepseek`: HF AutoModel (deepseek-ai/deepseek-r1-3b)
+  - `hashing`: no model, hashed groups of 3 to 5 letters; compares spelling only, for the demo and the tests
 - **Key features:**
   - Unbuffered (`-u`) output shows `tqdm` progress of batches
   - Saves `embeddings.npy` and minimal `embeddings_meta.json`
@@ -333,6 +336,8 @@ anisml/                       # Project root
 - **API Integration:** Wrap scripts as functions or FastAPI endpoints for interactive classification or export.
 
 ## 7. End-to-End Usage Example
+`python scripts/run_pipeline.py --source data.csv` runs every step up to the Excel workbooks (`--demo` for an invented corpus).
+
 Below is a single-line invocation that chains all steps, recreates caches, and prints summary metrics at each stage:
 ```bash
 rm -rf .venv && find . -type d -name "__pycache__" -exec rm -rf {} + \
