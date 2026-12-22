@@ -145,8 +145,8 @@ The same command runs on every pull request (`.github/workflows/tests.yml`).
 
 ## Known limits
 
-- `04_ppo_finetune.py` stops at its first training step: it calls trl 0.8 with
-  a batch in a form that version refuses.
+- `04_ppo_finetune.py` has only been run with a tiny random model. That shows
+  that training runs and resumes, not that it improves anything.
 - Merges are not followed from one to the next: if entry C merges into B and B
   into A, step 10 shows two groups, B with C and A with B.
 - `21_classify_new_article.py` loads the classifier of step 7 but scores

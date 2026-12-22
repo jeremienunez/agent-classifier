@@ -121,6 +121,7 @@ anisml/                       # Project root
 - **Key features:**
   - Loads base and reference models with value heads
   - Builds prompts from `data/taxo_raw.csv` & `data/merge_pairs.csv`
+  - Adds as many pairs that must not merge, so that answering "yes" every time is not rewarded
   - Implements PPO training loop with logging and checkpointing
 - **Usage:** See section 13.2; requires gated model access for `google/gemma-2b-it`.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import unicodedata
 from pathlib import Path
 from typing import Iterable, List, Sequence, Set, Tuple
@@ -54,6 +55,19 @@ def merge_probabilities(
     lexical = np.array([jw_sim(label, other) for other in labels], dtype=float)
     cosine = np.asarray(embeddings @ embedding, dtype=float)
     return clf.predict_proba(np.column_stack([lexical, cosine]))[:, 1], lexical, cosine
+
+
+def sample_negative_pairs(n, positives, count, seed=42):
+    """Return up to *count* random pairs (i < j) of entries that no merge pair links, in either direction."""
+    excluded = {(min(i, j), max(i, j)) for i, j in positives}
+    target = min(count, n * (n - 1) // 2 - len(excluded))
+    rng = random.Random(seed)
+    negatives = {}  # a dict keeps the drawing order, so a seed always gives the same list
+    while len(negatives) < target:
+        i, j = sorted(rng.sample(range(n), 2))
+        if (i, j) not in excluded:
+            negatives[(i, j)] = None
+    return list(negatives)
 
 
 def unique_name(name: str, used: Iterable[str]) -> str:

@@ -17,7 +17,8 @@ Usage:
       --output-dir models/ppo_finetuned \
       [--dry-run]
 
-MANDATORY CUSTOMIZATION REQUIRED! Adapt dataset loading, reward function, and PPO config to your project.
+Experimental: the reward only checks whether the answer starts with "yes" or not. No other step
+uses the fine-tuned model.
 """
 
 import argparse
@@ -32,6 +33,8 @@ import torch
 from transformers import AutoTokenizer
 from trl import PPOConfig, PPOTrainer, AutoModelForCausalLMWithValueHead
 
+from common import load_labels, sample_negative_pairs
+
 
 def set_seed(seed: int = 42) -> None:
     """Fix random seeds for reproducibility."""
@@ -42,27 +45,22 @@ def set_seed(seed: int = 42) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
-def load_taxonomy(path: Path) -> List[str]:
-    """Load and concatenate taxonomy labels from CSV."""
-    df = pd.read_csv(path, sep=",", header=None, dtype=str, keep_default_na=False)
-    return [
-        " | ".join([c for c in row if isinstance(c, str) and c.strip()])
-        for row in df.values.tolist()
-    ]
-
-
 def load_merge_pairs(path: Path) -> List[Tuple[int, int]]:
     """Load merge pairs (source_id, target_id) for positive examples."""
     df = pd.read_csv(path)
     return list(zip(df.source_id.astype(int), df.target_id.astype(int)))
 
 
-def build_prompts(labels: List[str], merge_pairs: List[Tuple[int, int]]) -> List[str]:
-    """Build a list of prompt strings for PPO training."""
-    prompts: List[str] = []
-    for src, tgt in merge_pairs:
-        prompts.append(f"Should '{labels[src]}' be merged into '{labels[tgt]}'? Answer 'Yes' or 'No'.")
-    return prompts
+def build_examples(labels: List[str], merge_pairs: List[Tuple[int, int]], seed: int = 42) -> List[Tuple[str, bool]]:
+    """Return shuffled (prompt, should merge) examples: the merge pairs and as many pairs that must not merge."""
+    negatives = sample_negative_pairs(len(labels), merge_pairs, len(merge_pairs), seed)
+    examples = [
+        (f"Should '{labels[src]}' be merged into '{labels[tgt]}'? Answer 'Yes' or 'No'.", merge)
+        for pairs, merge in ((merge_pairs, True), (negatives, False))
+        for src, tgt in pairs
+    ]
+    random.Random(seed).shuffle(examples)
+    return examples
 
 
 def compute_reward(response: str, is_positive: bool) -> float:
@@ -70,6 +68,16 @@ def compute_reward(response: str, is_positive: bool) -> float:
     resp = response.strip().lower()
     correct = resp.startswith("yes")
     return 1.0 if (correct and is_positive) or (not correct and not is_positive) else -1.0
+
+
+def model_weights(model) -> dict:
+    """Weights of a value-head model, by part: trl's own state_dict() cannot be loaded back into the model."""
+    return {"pretrained_model": model.pretrained_model.state_dict(), "v_head": model.v_head.state_dict()}
+
+
+def load_model_weights(model, weights: dict) -> None:
+    model.pretrained_model.load_state_dict(weights["pretrained_model"])
+    model.v_head.load_state_dict(weights["v_head"])
 
 
 def main() -> None:
@@ -81,6 +89,7 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=4, help="PPO batch size.")
     parser.add_argument("--learning-rate", type=float, default=1e-5, help="PPO learning rate.")
     parser.add_argument("--epochs", type=int, default=3, help="Number of training epochs.")
+    parser.add_argument("--max-new-tokens", type=int, default=8, help="Length of the generated answers.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
     parser.add_argument("--output-dir", type=Path, default=Path("models/ppo_finetuned"), help="Where to save the fine-tuned model.")
     parser.add_argument("--dry-run", action="store_true", help="Print settings and exit.")
@@ -110,6 +119,9 @@ def main() -> None:
 
     # Load tokenizer and models with value heads required by PPO
     tokenizer = AutoTokenizer.from_pretrained(args.model)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "left"  # answers are generated after the prompt
 
     base_model = AutoModelForCausalLMWithValueHead.from_pretrained(
         args.model,
@@ -122,7 +134,7 @@ def main() -> None:
         torch_dtype=torch.float16 if device.type == "cuda" else torch.float32,
     )
 
-    base_model.config.pad_token_id = tokenizer.eos_token_id
+    base_model.config.pad_token_id = tokenizer.pad_token_id
 
     # PPO setup
     ppo_config = PPOConfig(
@@ -142,65 +154,60 @@ def main() -> None:
     # Resume training from checkpoint if provided
     if args.resume_from:
         checkpoint = torch.load(args.resume_from, map_location=device)
-        base_model.load_state_dict(checkpoint["model"])  # type: ignore
-        ref_model.load_state_dict(checkpoint["ref_model"])  # type: ignore
+        load_model_weights(base_model, checkpoint["model"])
+        load_model_weights(ref_model, checkpoint["ref_model"])
         ppo_trainer.optimizer.load_state_dict(checkpoint["optimizer"])  # type: ignore
         start_epoch = checkpoint["epoch"] + 1  # type: ignore
         logging.getLogger(__name__).info(f"Resuming PPO from epoch {start_epoch}")
 
     # Data loading
-    labels = load_taxonomy(args.taxo)
-    merge_pairs = load_merge_pairs(args.merges)
-    prompts = build_prompts(labels, merge_pairs)
+    examples = build_examples(load_labels(args.taxo), load_merge_pairs(args.merges), args.seed)
+    steps = len(examples) // args.batch_size  # PPOTrainer.step only takes full batches
+    if steps == 0:
+        raise ValueError(f"{len(examples)} examples are not enough for one batch of {args.batch_size}: lower --batch-size.")
 
     # Ensure models on correct device
     base_model.to(device)
     ref_model.to(device)
 
-    # Training loop (batched via Hugging Face tokenizer)
+    # Training loop
     for epoch in range(start_epoch, args.epochs):
         logger.info(f"Epoch {epoch+1}/{args.epochs}")
-        for start in range(0, len(prompts), args.batch_size):
-            batch_prompts = prompts[start : start + args.batch_size]
-            # Tokenize batch
-            enc = tokenizer(
-                batch_prompts,
-                padding=True,
-                truncation=True,
-                max_length=tokenizer.model_max_length,
-                return_tensors="pt",
-            ).to(device)
-            input_ids = enc["input_ids"]  # (batch_size, seq_len)
-            attention_mask = enc["attention_mask"]
+        for step in range(steps):
+            batch = examples[step * args.batch_size : (step + 1) * args.batch_size]
+            # trl takes one 1-D tensor per prompt and pads them itself
+            queries = [
+                tokenizer(prompt, truncation=True, return_tensors="pt").input_ids[0].to(device) for prompt, _ in batch
+            ]
+            answers = ppo_trainer.generate(
+                queries,
+                batch_size=args.batch_size,
+                return_prompt=False,
+                max_new_tokens=args.max_new_tokens,
+                do_sample=True,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+            responses = tokenizer.batch_decode(answers, skip_special_tokens=True)
+            rewards = [compute_reward(resp, is_positive=merge) for resp, (_, merge) in zip(responses, batch)]
 
-            # Generate responses on GPU
-            response_ids = ppo_trainer.generate(input_ids, attention_mask=attention_mask)
+            # PPO optimization step
+            stats = ppo_trainer.step(queries, answers, [torch.tensor(reward, device=device) for reward in rewards])
+            logger.info(
+                f"Step {epoch * steps + step}: reward mean={sum(rewards)/len(rewards):.3f}, "
+                f"loss={float(stats['ppo/loss/total']):.4f}"
+            )
 
-            # Decode text responses
-            responses = tokenizer.batch_decode(response_ids, skip_special_tokens=True)
-
-            # Compute rewards (positive examples)
-            rewards = [compute_reward(resp, is_positive=True) for resp in responses]
-
-            # PPO optimization step accepts batch tensors
-            stats = ppo_trainer.step(input_ids, response_ids, rewards)
-
-            # Log stats manually
-            step_index = epoch * (len(prompts) // args.batch_size + 1) + (start // args.batch_size)
-            logger.info(f"Step {step_index}: reward mean={sum(rewards)/len(rewards):.3f}")
-            ppo_trainer.log_stats(stats, names=["reward"], step=step_index)
-
-            # Save checkpoint after each epoch
-            ckpt_dir = args.output_dir / "checkpoints"
-            ckpt_dir.mkdir(parents=True, exist_ok=True)
-            ckpt_path = ckpt_dir / f"checkpoint_epoch_{epoch}.pt"
-            torch.save({
-                "epoch": epoch,
-                "model": base_model.state_dict(),
-                "ref_model": ref_model.state_dict(),
-                "optimizer": ppo_trainer.optimizer.state_dict(),
-            }, ckpt_path)
-            logger.info(f"Saved PPO checkpoint to {ckpt_path}")
+        # Save checkpoint after each epoch
+        ckpt_dir = args.output_dir / "checkpoints"
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        ckpt_path = ckpt_dir / f"checkpoint_epoch_{epoch}.pt"
+        torch.save({
+            "epoch": epoch,
+            "model": model_weights(base_model),
+            "ref_model": model_weights(ref_model),
+            "optimizer": ppo_trainer.optimizer.state_dict(),
+        }, ckpt_path)
+        logger.info(f"Saved PPO checkpoint to {ckpt_path}")
 
     # Save
     args.output_dir.mkdir(parents=True, exist_ok=True)

@@ -14,20 +14,7 @@ from sklearn.metrics import classification_report, roc_auc_score
 from sklearn.model_selection import train_test_split
 import joblib
 
-from common import jw_sim, load_labels
-
-
-def sample_negative_pairs(n, positives, count, seed=42):
-    """Return up to *count* random pairs (i < j) of entries that no merge pair links, in either direction."""
-    excluded = {(min(i, j), max(i, j)) for i, j in positives}
-    target = min(count, n * (n - 1) // 2 - len(excluded))
-    rng = random.Random(seed)
-    negatives = {}  # a dict keeps the drawing order, so a seed always gives the same list
-    while len(negatives) < target:
-        i, j = sorted(rng.sample(range(n), 2))
-        if (i, j) not in excluded:
-            negatives[(i, j)] = None
-    return list(negatives)
+from common import jw_sim, load_labels, sample_negative_pairs
 
 
 def compute_features(labels, embeddings, pairs):
