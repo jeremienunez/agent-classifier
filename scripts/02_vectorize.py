@@ -35,6 +35,7 @@ from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
 
 _DEFAULT_OUTPUT_DIR = Path("data")
+_DEFAULT_BATCH_SIZE = 64
 
 
 # ---------------------------------------------------------------------------
@@ -53,13 +54,13 @@ def set_seed(seed: int = 42) -> None:
 # Model loaders
 # ---------------------------------------------------------------------------
 
-def _load_st_model(model_id: str, device: torch.device) -> Callable[[List[str]], torch.Tensor]:
+def _load_st_model(model_id: str, device: torch.device, batch_size: int = _DEFAULT_BATCH_SIZE) -> Callable[[List[str]], torch.Tensor]:
     """Return an encode(texts) → (N, dim) function for *model_id* SentenceTransformer model."""
 
     st_model = SentenceTransformer(model_id, device=str(device))
 
     def _encode(list_strings: List[str]) -> torch.Tensor:
-        emb = st_model.encode(list_strings, batch_size=64, show_progress_bar=True, convert_to_tensor=True)
+        emb = st_model.encode(list_strings, batch_size=batch_size, show_progress_bar=True, convert_to_tensor=True)
         return emb
 
     return _encode
@@ -88,9 +89,9 @@ def _load_hf_encoder(model_id: str, device: torch.device) -> Callable[[List[str]
 
 
 _MODEL_REGISTRY = {
-    "miniLM": lambda device: _load_st_model("sentence-transformers/all-MiniLM-L6-v2", device),
-    "gemma": lambda device: _load_hf_encoder("google/gemma-2b-it", device),
-    "deepseek": lambda device: _load_hf_encoder("deepseek-ai/deepseek-r1-3b", device),
+    "miniLM": lambda device, batch_size: _load_st_model("sentence-transformers/all-MiniLM-L6-v2", device, batch_size),
+    "gemma": lambda device, batch_size: _load_hf_encoder("google/gemma-2b-it", device),
+    "deepseek": lambda device, batch_size: _load_hf_encoder("deepseek-ai/deepseek-r1-3b", device),
 }
 
 
@@ -125,7 +126,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Vectorise taxonomy labels to embeddings.")
     parser.add_argument("--input", default="data/taxo_raw.csv", help="Normalised taxonomy CSV.")
     parser.add_argument("--model", choices=list(_MODEL_REGISTRY.keys()), default="miniLM", help="Which encoder model to use.")
-    parser.add_argument("--batch-size", type=int, default=64, help="Batch size for ST models (ignored for HF).")
+    parser.add_argument("--batch-size", type=int, default=_DEFAULT_BATCH_SIZE, help="Batch size for ST models (ignored for HF).")
+    parser.add_argument("--output-dir", type=Path, default=_DEFAULT_OUTPUT_DIR, help="Where to write embeddings.npy and embeddings_meta.json.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--filter", help="Regex to select only taxonomy rows whose concatenated label matches. Case-insensitive.")
@@ -137,18 +139,18 @@ def main() -> None:
 
     texts = read_taxonomy_csv(Path(args.input), args.filter)
 
-    encode_fn = _MODEL_REGISTRY[args.model](device)
+    encode_fn = _MODEL_REGISTRY[args.model](device, args.batch_size)
     embeddings = encode_fn(texts)
 
     if args.dry_run:
         print(embeddings[:5])
         return
 
-    save_embeddings(_DEFAULT_OUTPUT_DIR, embeddings)
+    save_embeddings(args.output_dir, embeddings)
 
     # Record minimal metadata
     meta = {"input": args.input, "model": args.model, "dim": embeddings.shape[1], "filter": args.filter}
-    with open(_DEFAULT_OUTPUT_DIR / "embeddings_meta.json", "w") as fh:
+    with open(args.output_dir / "embeddings_meta.json", "w") as fh:
         json.dump(meta, fh, indent=2)
 
 

@@ -10,8 +10,8 @@ Rule 1 (sim-merge-1):  lexical Jaro-Winkler ≥ 0.80 **and** cosine embedding si
 
 Outputs
 -------
-* `data/merge_pairs.csv` — two-column file (source_id,target_id) indicating that *source_id* must be merged into *target_id*.
-* `logs/cot.log` — appends a Chain-of-Thought line per triggered rule.
+* `data/merge_pairs.csv` (`--output`) — two-column file (source_id,target_id) indicating that *source_id* must be merged into *target_id*.
+* `logs/cot.log` (`--log`) — appends a Chain-of-Thought line per triggered rule.
 
 Usage
 -----
@@ -56,13 +56,12 @@ except ImportError:
     # rapidfuzz not available; jw_sim is provided by fallback implementation.
 
 # ---------------------------------------------------------------------------
-# Constants (extracted from sprint1.xml but hard-coded for now)
+# Defaults (taken from sprint1.xml, overridable on the command line)
 # ---------------------------------------------------------------------------
 LEXICAL_THRESHOLD = 0.80  # Jaro-Winkler
 EMBED_THRESHOLD = 0.85    # cosine similarity
 
 LOG_PATH = Path("logs/cot.log")
-LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 OUTPUT_MERGE_PAIRS = Path("data/merge_pairs.csv")
 
 # ---------------------------------------------------------------------------
@@ -88,12 +87,13 @@ def load_taxonomy(path: Path, limit: int | None = None) -> Tuple[List[str], pd.D
 # Rule 5 — exact duplicates after normalisation
 # ---------------------------------------------------------------------------
 
-def rule5_exact_duplicates(labels: List[str]) -> List[Tuple[int, int]]:
+def rule5_exact_duplicates(labels: List[str], log_path: Path = LOG_PATH) -> List[Tuple[int, int]]:
     """Return (src,target) merge pairs for exact duplicates after normalization, buffering logs for performance."""
     mapping: Dict[str, int] = {}
     merges: List[Tuple[int, int]] = []
     # buffer duplicate logs to avoid per-iteration file opens
-    fh = LOG_PATH.open("a", encoding="utf-8")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = log_path.open("a", encoding="utf-8")
     for idx, lbl in enumerate(labels):
         key = normalise(lbl)
         if key in mapping:
@@ -109,7 +109,14 @@ def rule5_exact_duplicates(labels: List[str]) -> List[Tuple[int, int]]:
 # Rule 1 — lexical ≥ 0.80 & embedding ≥ 0.85
 # ---------------------------------------------------------------------------
 
-def rule1_similar_merge(labels: List[str], embeddings: np.ndarray, block_size: int | None = None) -> List[Tuple[int, int]]:
+def rule1_similar_merge(
+    labels: List[str],
+    embeddings: np.ndarray,
+    block_size: int | None = None,
+    lexical_threshold: float = LEXICAL_THRESHOLD,
+    embed_threshold: float = EMBED_THRESHOLD,
+    log_path: Path = LOG_PATH,
+) -> List[Tuple[int, int]]:
     """Return list of merge pairs according to Rule 1 (JW & cosine).
     Use Faiss for approximate neighbor search if available to avoid O(n²), else fallback to block-wise computation."""
 
@@ -117,6 +124,7 @@ def rule1_similar_merge(labels: List[str], embeddings: np.ndarray, block_size: i
     if n == 0:
         return []
 
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # Tensor float16 on CUDA to reduce memory/temps; float32 on CPU
@@ -141,13 +149,13 @@ def rule1_similar_merge(labels: List[str], embeddings: np.ndarray, block_size: i
         k = min(n, 64)
         D, I = index.search(emb_cpu, k)
         merges: List[Tuple[int, int]] = []
-        with LOG_PATH.open("a", encoding="utf-8") as fh:
+        with log_path.open("a", encoding="utf-8") as fh:
             for i in range(n):
                 for score, j in zip(D[i], I[i]):
-                    if j <= i or score < EMBED_THRESHOLD:
+                    if j <= i or score < embed_threshold:
                         continue
                     lex_sim = jw_sim(labels[i], labels[j])
-                    if lex_sim >= LEXICAL_THRESHOLD:
+                    if lex_sim >= lexical_threshold:
                         merges.append((j, i))
                         fh.write(f"rule=sim-merge-1 src={j} tgt={i} jw={lex_sim:.3f}, cos={score:.3f}\n")
         return merges
@@ -156,7 +164,7 @@ def rule1_similar_merge(labels: List[str], embeddings: np.ndarray, block_size: i
     if block_size is None or n <= block_size:
         cos_mat = emb_t @ emb_t.T  # (n, n)
         cos_mat = cos_mat.float().cpu().numpy()
-        rows, cols = np.where(np.triu(cos_mat, k=1) >= EMBED_THRESHOLD)
+        rows, cols = np.where(np.triu(cos_mat, k=1) >= embed_threshold)
         cos_lookup = cos_mat
     else:
         rows_list: List[int] = []
@@ -171,7 +179,7 @@ def rule1_similar_merge(labels: List[str], embeddings: np.ndarray, block_size: i
             # For indices in upper triangle only
             for i_b, i_global in enumerate(range(start, end)):
                 row = cos_part[i_b]
-                cols = np.where(row >= EMBED_THRESHOLD)[0]
+                cols = np.where(row >= embed_threshold)[0]
                 for j in cols:
                     if j <= i_global:
                         continue  # ensure upper triangle
@@ -189,11 +197,11 @@ def rule1_similar_merge(labels: List[str], embeddings: np.ndarray, block_size: i
 
     # buffer similarity logs to reduce I/O overhead
     merges: List[Tuple[int, int]] = []
-    fh = LOG_PATH.open("a", encoding="utf-8")
+    fh = log_path.open("a", encoding="utf-8")
     log_buffer: List[str] = []
     for i, j in tqdm(zip(rows, cols), total=len(rows), desc="rule1", disable=len(rows) < 1000):
         lex_sim = jw_sim(labels[i], labels[j])
-        if lex_sim >= LEXICAL_THRESHOLD:
+        if lex_sim >= lexical_threshold:
             merges.append((j, i))  # keep left-most (smaller index = i)
             if callable(cos_lookup):
                 cos_val = cos_lookup(i, j)
@@ -235,6 +243,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Apply Cursor rules to taxonomy.")
     parser.add_argument("--taxo", default="data/taxo_raw.csv", help="Path to normalised taxonomy CSV.")
     parser.add_argument("--emb", default="data/embeddings.npy", help="Embeddings 🡒 NumPy .npy file.")
+    parser.add_argument("--output", type=Path, default=OUTPUT_MERGE_PAIRS, help="Where to write the merge pairs CSV.")
+    parser.add_argument("--log", type=Path, default=LOG_PATH, help="Rule decision log (appended).")
+    parser.add_argument("--lexical-threshold", type=float, default=LEXICAL_THRESHOLD, help="Minimum Jaro-Winkler similarity for Rule 1.")
+    parser.add_argument("--embed-threshold", type=float, default=EMBED_THRESHOLD, help="Minimum cosine similarity for Rule 1.")
     parser.add_argument("--limit", type=int, default=None, help="Cap number of rows for speed (dev only).")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--block-size", type=int, help="Compute cosine similarity by blocks of this size to reduce peak memory (GPU/CPU).")
@@ -269,11 +281,18 @@ def main() -> None:
     # Rule application with progress metrics
     # Rule 5: exact duplicates
     print(f"[apply_rules] Starting Rule 5 (exact duplicates) on {len(labels)} labels")
-    merges5 = rule5_exact_duplicates(labels)
+    merges5 = rule5_exact_duplicates(labels, log_path=args.log)
     print(f"[apply_rules] Rule 5 completed: {len(merges5)} merges (exact duplicates)")
     # Rule 1: lexical + embedding similarity
-    print(f"[apply_rules] Starting Rule 1 (Jaro-Winkler ≥ {LEXICAL_THRESHOLD} & cosine ≥ {EMBED_THRESHOLD}) on {len(labels)} labels with block size={args.block_size}")
-    merges1 = rule1_similar_merge(labels, embeddings, block_size=args.block_size)
+    print(f"[apply_rules] Starting Rule 1 (Jaro-Winkler ≥ {args.lexical_threshold} & cosine ≥ {args.embed_threshold}) on {len(labels)} labels with block size={args.block_size}")
+    merges1 = rule1_similar_merge(
+        labels,
+        embeddings,
+        block_size=args.block_size,
+        lexical_threshold=args.lexical_threshold,
+        embed_threshold=args.embed_threshold,
+        log_path=args.log,
+    )
     print(f"[apply_rules] Rule 1 completed: {len(merges1)} merges (similarity)")
     # Combine results and report overall metrics
     merges = merges5 + merges1
@@ -291,9 +310,9 @@ def main() -> None:
     else:
         merges_sorted = merges
 
-    OUTPUT_MERGE_PAIRS.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(merges_sorted, columns=["source_id", "target_id"]).to_csv(OUTPUT_MERGE_PAIRS, index=False)
-    print(f"[apply_rules] wrote {OUTPUT_MERGE_PAIRS} with {len(merges_sorted)} merges")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(merges_sorted, columns=["source_id", "target_id"]).to_csv(args.output, index=False)
+    print(f"[apply_rules] wrote {args.output} with {len(merges_sorted)} merges")
 
 
 if __name__ == "__main__":

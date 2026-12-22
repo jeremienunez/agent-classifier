@@ -3,8 +3,10 @@
 
 """10_group_compartments.py — After taxonomy alignment, group taxonomy entries into compartments based on merge pairs."""
 import argparse
-import pandas as pd
 from collections import defaultdict
+from pathlib import Path
+
+import pandas as pd
 
 
 def main():
@@ -51,6 +53,7 @@ def main():
 
     # Export to CSV
     df_out = pd.DataFrame(rows)
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     df_out.to_csv(args.output, index=False)
     print(f"[group_compartments] wrote compartments to {args.output}")
 

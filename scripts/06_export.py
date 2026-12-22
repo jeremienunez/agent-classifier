@@ -5,6 +5,8 @@
 """06_export.py — Export the aligned master taxonomy after merging."""
 
 import argparse
+from pathlib import Path
+
 import pandas as pd
 
 
@@ -29,6 +31,7 @@ def main():
     print(f"[export] aligned taxonomy rows: {len(df_aligned)}")
 
     # Save aligned taxonomy
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     df_aligned.to_csv(args.output, index=False, header=False)
     print(f"[export] wrote aligned taxonomy to {args.output}")
 
