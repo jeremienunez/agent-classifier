@@ -152,14 +152,11 @@ def test_records_are_compared_in_normalized_form(run_script, workdir, monkeypatc
     seen = []
 
     class SameVector:
-        def __init__(self, name):
-            pass
-
         def encode(self, texts, **kwargs):
             seen.extend(texts)
             return np.full((len(texts), 3), 1.0)
 
-    monkeypatch.setattr(assign, "SentenceTransformer", SameVector)
+    monkeypatch.setattr(assign, "load_encoder", lambda name: SameVector())
     (workdir / "records.csv").write_text("titre,source\nJARDIN | SEMIS | TOMATES,x\nVélo | Roues,y\n", encoding="utf-8")
     run_script("15_assign_records", "--records", "records.csv", "--title-col", "titre", "--taxo", "taxo.csv",
                "--taxo-emb", "emb.npy", "--model", "clf.joblib", module=assign)

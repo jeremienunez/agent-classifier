@@ -44,17 +44,7 @@ def main():
     )
     
     # Add counts above bars
-    for bar in bars:
-        height = bar.get_height()
-        plt.text(
-            bar.get_x() + bar.get_width()/2.,
-            height + 5,
-            f'{int(height)}',
-            ha='center', 
-            va='bottom',
-            rotation=0,
-            fontsize=9
-        )
+    plt.bar_label(bars, fmt='%d', padding=3, fontsize=9)
     
     # Set labels and title
     plt.xlabel('Thématiques', fontsize=12)

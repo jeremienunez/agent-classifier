@@ -7,12 +7,12 @@ import pandas as pd
 import numpy as np
 from pathlib import Path
 import joblib
-from sentence_transformers import SentenceTransformer
 import matplotlib.pyplot as plt
 from sklearn.metrics.pairwise import cosine_similarity
 from tqdm import tqdm
 
 from common import SUMMARY_SHEET, jw_sim, normalize
+from encoders import load_encoder
 
 def get_article_text(input_path=None, text=None):
     """Get article text from file or direct input."""
@@ -108,6 +108,9 @@ def plot_classification_results(theme_scores, veille_scores, output_path=None):
         ax2.text(width + 0.01, bar.get_y() + bar.get_height()/2, f'{width:.3f}',
                 va='center', fontsize=9)
     
+    # Leave room for the score written after the longest bar
+    ax1.margins(x=0.1)
+    ax2.margins(x=0.1)
     plt.tight_layout()
     
     if output_path:
@@ -135,7 +138,7 @@ def main():
     )
     parser.add_argument(
         "--emb-model", default="all-MiniLM-L6-v2",
-        help="SentenceTransformer model for embeddings."
+        help="SentenceTransformer model for embeddings, or \"hashing\"."
     )
     parser.add_argument(
         "--classifier", default="models/agent_classifier.joblib",
@@ -174,7 +177,7 @@ def main():
     
     # Load models
     print(f"[classify_article] Loading embedding model: {args.emb_model}")
-    model = SentenceTransformer(args.emb_model)
+    model = load_encoder(args.emb_model)
     
     print(f"[classify_article] Loading classifier: {args.classifier}")
     clf = joblib.load(args.classifier) if Path(args.classifier).exists() else None

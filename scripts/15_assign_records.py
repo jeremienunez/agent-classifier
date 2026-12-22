@@ -7,10 +7,10 @@ import pandas as pd
 import numpy as np
 from pathlib import Path
 import joblib
-from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
 
 from common import load_labels, merge_probabilities, normalize, unit_vectors
+from encoders import load_encoder
 
 
 # Add utility to sniff delimiter
@@ -28,7 +28,7 @@ def main():
     parser.add_argument("--taxo", default="data/taxo_raw.csv", help="Path to taxonomy CSV (labels).")
     parser.add_argument("--taxo-emb", default="data/embeddings.npy", help="Path to taxonomy embeddings numpy file.")
     parser.add_argument("--model", default="models/agent_classifier.joblib", help="Path to trained classifier model.")
-    parser.add_argument("--emb-model", default="all-MiniLM-L6-v2", help="SentenceTransformer model for record embeddings.")
+    parser.add_argument("--emb-model", default="all-MiniLM-L6-v2", help="SentenceTransformer model for record embeddings, or 'hashing'. Must be the one used in step 02.")
     parser.add_argument("--output", default="data/record_classification.xlsx", help="Output Excel file path.")
     args = parser.parse_args()
 
@@ -53,7 +53,7 @@ def main():
     norm_titles = [normalize(title) for title in titles]
 
     # Compute record embeddings
-    model = SentenceTransformer(args.emb_model)
+    model = load_encoder(args.emb_model)
     rec_norm = unit_vectors(model.encode(norm_titles, show_progress_bar=True, convert_to_numpy=True))
 
     # Iterate and assign
